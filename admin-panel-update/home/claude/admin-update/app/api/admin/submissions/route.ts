@@ -1,17 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { timingSafeEqual } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase'
 
-// Simple password check — reads from env
+// Server-side admin auth. The caller must send the shared secret in the `x-admin-token` header,
+// and it is compared, in constant time, against ADMIN_SECRET — a SERVER-ONLY env var.
+// Hard rules: no NEXT_PUBLIC_* fallback (that would ship the secret to the browser) and no
+// hardcoded default. If ADMIN_SECRET is unset, every request is denied (fail closed).
+// NOTE: a shared static password is a stopgap. Replace it with per-user auth (Supabase Auth +
+// an is_admin role) before this panel carries real trust.
 function checkAuth(req: NextRequest): boolean {
   const token = req.headers.get('x-admin-token') ?? ''
-  const adminPw = process.env.ADMIN_SECRET ?? process.env.NEXT_PUBLIC_ADMIN_PASSWORD ?? 'slushAdmin2024!'
-  return token === adminPw
+  const adminPw = process.env.ADMIN_SECRET
+  if (!adminPw || token.length === 0) return false
+  const a = Buffer.from(token)
+  const b = Buffer.from(adminPw)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function unauthorized() {
+  return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 }
 
 // GET — fetch all submissions
 export async function GET(req: NextRequest) {
-  // For the admin page (same-origin), allow if session cookie present
-  // In production you'd add proper auth — for now this is protected by the password screen
+  if (!checkAuth(req)) return unauthorized()
   const { data, error } = await supabaseAdmin()
     .from('location_submissions')
     .select('*')
@@ -26,6 +38,7 @@ export async function GET(req: NextRequest) {
 
 // PATCH — update review status (and optionally copy to locations table on approve)
 export async function PATCH(req: NextRequest) {
+  if (!checkAuth(req)) return unauthorized()
   const body = await req.json()
   const { id, status } = body
 
