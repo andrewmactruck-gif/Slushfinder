@@ -23,7 +23,12 @@ interface Submission {
   created_at: string
 }
 
-const ADMIN_PASSWORD = process.env.NEXT_PUBLIC_ADMIN_PASSWORD ?? 'slushAdmin2024!'
+// The admin secret is NEVER embedded here (no NEXT_PUBLIC_ password, no hardcoded default).
+// The password the user types is kept only in this tab's sessionStorage and sent to the server
+// as the `x-admin-token` header, where ADMIN_SECRET validates it. Stopgap: replace with a real
+// session (HttpOnly cookie) / Supabase Auth admin role.
+const TOKEN_KEY = 'sf-admin-token'
+const getToken = () => (typeof window === 'undefined' ? '' : sessionStorage.getItem(TOKEN_KEY) ?? '')
 
 export default function AdminPage() {
   const router = useRouter()
@@ -37,11 +42,10 @@ export default function AdminPage() {
   const [actionMsg, setActionMsg] = useState('')
   const [msgType, setMsgType]     = useState<'ok'|'err'>('ok')
 
-  // Check session on mount
+  // Check session on mount — a stored token means a prior successful login this tab.
+  // If the token is stale/wrong, the first fetch returns 401 and logs us out.
   useEffect(() => {
-    if (sessionStorage.getItem('sf-admin') === '1') {
-      setAuthed(true)
-    }
+    if (getToken()) setAuthed(true)
   }, [])
 
   const toast = (msg: string, type: 'ok'|'err' = 'ok') => {
@@ -49,18 +53,27 @@ export default function AdminPage() {
     setTimeout(() => setActionMsg(''), 3000)
   }
 
-  const login = () => {
-    if (pw === ADMIN_PASSWORD) {
-      sessionStorage.setItem('sf-admin', '1')
-      setAuthed(true)
-      setPwErr('')
-    } else {
-      setPwErr('Incorrect password')
+  // Validate the password against the server (not the browser). On success the token is kept
+  // for this tab; on failure nothing is stored.
+  const login = async () => {
+    try {
+      const res = await fetch('/api/admin/submissions', { headers: { 'x-admin-token': pw } })
+      if (res.ok) {
+        sessionStorage.setItem(TOKEN_KEY, pw)
+        const data = await res.json()
+        setSubs(data.submissions ?? [])
+        setAuthed(true)
+        setPwErr('')
+      } else {
+        setPwErr('Incorrect password')
+      }
+    } catch {
+      setPwErr('Could not reach the server')
     }
   }
 
   const logout = () => {
-    sessionStorage.removeItem('sf-admin')
+    sessionStorage.removeItem(TOKEN_KEY)
     setAuthed(false)
     setPw('')
   }
@@ -68,7 +81,8 @@ export default function AdminPage() {
   const fetchSubs = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetch('/api/admin/submissions')
+      const res = await fetch('/api/admin/submissions', { headers: { 'x-admin-token': getToken() } })
+      if (res.status === 401) { logout(); toast('Session expired — sign in again', 'err'); return }
       const data = await res.json()
       setSubs(data.submissions ?? [])
     } catch {
@@ -86,9 +100,10 @@ export default function AdminPage() {
     try {
       const res = await fetch('/api/admin/submissions', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': getToken() },
         body: JSON.stringify({ id, status }),
       })
+      if (res.status === 401) { logout(); toast('Session expired — sign in again', 'err'); return }
       const data = await res.json()
       if (data.success) {
         setSubs(prev => prev.map(s => s.id === id ? { ...s, review_status: status } : s))
@@ -156,7 +171,7 @@ export default function AdminPage() {
           LOG IN
         </button>
         <p className="text-[10px] text-center mt-4" style={{ color: '#5a6272' }}>
-          Set your password in <code style={{ color: '#00e5ff' }}>.env.local</code> as <code style={{ color: '#00e5ff' }}>NEXT_PUBLIC_ADMIN_PASSWORD</code>
+          Set your password in <code style={{ color: '#00e5ff' }}>.env.local</code> as <code style={{ color: '#00e5ff' }}>ADMIN_SECRET</code> (server-only)
         </p>
       </div>
     </div>
